@@ -23,7 +23,7 @@ configure<ApplicationExtension> {
     namespace = "org.breezyweather"
 
     defaultConfig {
-        applicationId = "com.dawnsws.cnweather"
+        applicationId = "fx.tab"
         versionCode = 60203
         versionName = "6.2.3"
 
