@@ -31,6 +31,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.rx3.rxObservable
 import org.breezyweather.common.exceptions.LocationAccessOffException
 import org.breezyweather.common.exceptions.LocationException
+import org.breezyweather.common.extensions.hasPermission
 import org.breezyweather.common.source.LocationPositionWrapper
 import org.breezyweather.common.source.LocationSource
 import org.breezyweather.common.utils.helpers.LogHelper
@@ -44,16 +45,19 @@ class AndroidLocationService @Inject constructor() : LocationSource {
     override val name = "Android"
 
     private lateinit var locationManager: LocationManager
-    private lateinit var locationListener: LocationListenerCompat
 
-    private val bestProvider: String
-        get() = when {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                locationManager.allProviders.contains(LocationManager.FUSED_PROVIDER) -> LocationManager.FUSED_PROVIDER
-            locationManager.allProviders.contains(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
-            locationManager.allProviders.contains(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
-            else -> LocationManager.PASSIVE_PROVIDER
-        }
+    private fun selectBestProvider(): String = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            isProviderAvailable(LocationManager.FUSED_PROVIDER) -> LocationManager.FUSED_PROVIDER
+        isProviderAvailable(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
+        isProviderAvailable(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
+        else -> LocationManager.PASSIVE_PROVIDER
+    }
+
+    private fun isProviderAvailable(provider: String): Boolean {
+        return locationManager.allProviders.contains(provider) &&
+            runCatching { locationManager.isProviderEnabled(provider) }.getOrDefault(false)
+    }
 
     override fun requestLocation(context: Context): Observable<LocationPositionWrapper> {
         if (!hasPermissions(context)) {
@@ -70,37 +74,46 @@ class AndroidLocationService @Inject constructor() : LocationSource {
             throw LocationAccessOffException()
         }
 
+        val provider = selectBestProvider()
+        val quality = if (context.hasPermission(Manifest.permission.ACCESS_FINE_LOCATION)) {
+            LocationRequestCompat.QUALITY_HIGH_ACCURACY
+        } else {
+            LocationRequestCompat.QUALITY_BALANCED_POWER_ACCURACY
+        }
+
         return rxObservable {
-            locationListener = LocationListenerCompat {
-                clearLocationUpdates(locationListener)
+            var listener: LocationListenerCompat? = null
+            listener = LocationListenerCompat {
+                listener?.let { l -> clearLocationUpdates(l) }
                 val result = trySend(LocationPositionWrapper(longitude = it.longitude, latitude = it.latitude))
                 if (!result.isSuccess) {
                     close(LocationException())
+                } else {
+                    close()
                 }
             }
 
-            LocationManagerCompat.requestLocationUpdates(
-                locationManager,
-                bestProvider,
-                LocationRequestCompat.Builder(1000).apply {
-                    setQuality(LocationRequestCompat.QUALITY_BALANCED_POWER_ACCURACY)
-                }.build(),
-                locationListener,
-                Looper.getMainLooper()
-            )
-            delay(TIMEOUT_MILLIS)
+            try {
+                LocationManagerCompat.requestLocationUpdates(
+                    locationManager,
+                    provider,
+                    LocationRequestCompat.Builder(1000).apply {
+                        setQuality(quality)
+                    }.build(),
+                    listener,
+                    Looper.getMainLooper()
+                )
+                delay(TIMEOUT_MILLIS)
 
-            // Fall back to the last known location if it failed to find the location in the given time frame
-            clearLocationUpdates(locationListener)
-            getLastKnownLocation(locationManager)?.let {
-                send(LocationPositionWrapper(it.latitude, it.longitude))
-            } ?: run {
-                // Actually it’s a timeout, but it is more reasonable to say it failed to find location
-                throw LocationException()
-            }
-        }.doOnDispose {
-            if (this::locationListener.isInitialized) {
-                clearLocationUpdates(locationListener)
+                // Fall back to the freshest last known location if it failed to find the location in time
+                clearLocationUpdates(listener)
+                getLastKnownLocation(locationManager)?.let {
+                    send(LocationPositionWrapper(it.latitude, it.longitude))
+                } ?: run {
+                    throw LocationException()
+                }
+            } finally {
+                clearLocationUpdates(listener)
             }
         }
     }
@@ -121,15 +134,18 @@ class AndroidLocationService @Inject constructor() : LocationSource {
         private fun getLastKnownLocation(
             locationManager: LocationManager,
         ): Location? {
-            val lastKnownFused = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                locationManager.getLastKnownLocation(LocationManager.FUSED_PROVIDER)
-            } else {
-                null
+            val providers = buildList {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    add(LocationManager.FUSED_PROVIDER)
+                }
+                add(LocationManager.NETWORK_PROVIDER)
+                add(LocationManager.GPS_PROVIDER)
+                add(LocationManager.PASSIVE_PROVIDER)
             }
-            return lastKnownFused
-                ?: locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-                ?: locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-                ?: locationManager.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER)
+            return providers
+                .filter { locationManager.allProviders.contains(it) }
+                .mapNotNull { runCatching { locationManager.getLastKnownLocation(it) }.getOrNull() }
+                .maxByOrNull { it.elapsedRealtimeNanos }
         }
     }
 }

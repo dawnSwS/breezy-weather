@@ -63,7 +63,8 @@ abstract class ChinaServiceStub(context: Context) :
         location: Location,
         feature: SourceFeature,
     ): Boolean {
-        return location.countryCode.equals("CN", ignoreCase = true)
+        return location.countryCode.equals("CN", ignoreCase = true) ||
+            (location.countryCode.isEmpty() && location.latitude in 18.0..54.0 && location.longitude in 73.0..135.5)
     }
 
     override fun getFeaturePriorityForLocation(

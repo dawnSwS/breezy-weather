@@ -528,11 +528,11 @@ class SourceManager @Inject constructor(
             }
 
             SourceFeature.REVERSE_GEOCODING -> if (BuildConfig.FLAVOR != "freenet") {
-                getReverseGeocodingSource("nativegeocoder")?.let {
-                    if (it.isFeatureSupportedForLocation(Location(), SourceFeature.REVERSE_GEOCODING)) it else null
-                } ?: getReverseGeocodingSource("nominatim")
+                getReverseGeocodingSource("china")?.takeIf {
+                    it.isFeatureSupportedForLocation(location, SourceFeature.REVERSE_GEOCODING)
+                } ?: getReverseGeocodingSource("naturalearth")
             } else {
-                getReverseGeocodingSource("nominatim")
+                getReverseGeocodingSource("naturalearth")
             }
 
             else -> getWeatherSource("openmeteo")

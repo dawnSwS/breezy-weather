@@ -56,6 +56,7 @@ configure<ApplicationExtension> {
             versionNameSuffix = "-r${getCommitCount()}"
         }
         named("release") {
+            applicationIdSuffix = ".cn"
             isShrinkResources = true
             isMinifyEnabled = true
             isDebuggable = false
