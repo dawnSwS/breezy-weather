@@ -148,8 +148,10 @@ class RefreshHelper @Inject constructor(
             }
         }
         if (errors.isNotEmpty()) {
+            android.util.Log.w("BW_TRACE", "RefreshHelper.updateCurrentCoordinates pre-check failed bg=$background source=${locationService.id} errors=$errors")
             return errors
         }
+        android.util.Log.d("BW_TRACE", "RefreshHelper.updateCurrentCoordinates start bg=$background source=${locationService.id}")
 
         return try {
             if (locationService is RemovedSource) {
@@ -172,6 +174,7 @@ class RefreshHelper @Inject constructor(
 
             return emptyList()
         } catch (e: Throwable) {
+            android.util.Log.e("BW_TRACE", "RefreshHelper.updateCurrentCoordinates CAUGHT ${e::class.java.name}: ${e.message}", e)
             listOf(
                 RefreshError(
                     RefreshErrorType.getTypeFromThrowable(context, e, RefreshErrorType.LOCATION_FAILED),
@@ -254,6 +257,7 @@ class RefreshHelper @Inject constructor(
                             LatLng(locationWithUpdatedCoordinates.latitude, locationWithUpdatedCoordinates.longitude)
                         ) > REVERSE_GEOCODING_DISTANCE_LIMIT
                     ) {
+                        android.util.Log.w("BW_TRACE", "RefreshHelper.getLocation reverseGeocode too far: src=${reverseGeocodingService.id}")
                         LogHelper.log(
                             msg = "Nearest location found is too far away from the user-provided location"
                         )
@@ -273,6 +277,7 @@ class RefreshHelper @Inject constructor(
                          * previous valid location
                          * Exception: The default geocoding source is allowed to send an empty countryCode
                          */
+                        android.util.Log.w("BW_TRACE", "RefreshHelper.getLocation invalid countryCode=${it.countryCode} src=${reverseGeocodingService.id}")
                         LogHelper.log(
                             msg = "Found invalid country code during reverse geocoding: ${it.countryCode}"
                         )
@@ -294,6 +299,7 @@ class RefreshHelper @Inject constructor(
                     }
                 }
             } catch (e: Throwable) {
+                android.util.Log.e("BW_TRACE", "RefreshHelper.getLocation reverseGeocode CAUGHT src=${reverseGeocodingService.id} ${e::class.java.name}: ${e.message}", e)
                 currentErrors.add(
                     RefreshError(
                         RefreshErrorType.getTypeFromThrowable(

@@ -23,6 +23,8 @@ import android.location.Location
 import android.location.LocationManager
 import android.os.Build
 import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
 import androidx.core.location.LocationListenerCompat
 import androidx.core.location.LocationManagerCompat
 import androidx.core.location.LocationRequestCompat
@@ -34,6 +36,7 @@ import org.breezyweather.common.exceptions.LocationException
 import org.breezyweather.common.source.LocationPositionWrapper
 import org.breezyweather.common.source.LocationSource
 import org.breezyweather.common.utils.helpers.LogHelper
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.seconds
 
@@ -45,6 +48,7 @@ class AndroidLocationService @Inject constructor() : LocationSource {
 
     private lateinit var locationManager: LocationManager
     private lateinit var locationListener: LocationListenerCompat
+    private val reqSeq = AtomicInteger(0)
 
     private val bestProvider: String
         get() = when {
@@ -56,7 +60,12 @@ class AndroidLocationService @Inject constructor() : LocationSource {
         }
 
     override fun requestLocation(context: Context): Observable<LocationPositionWrapper> {
+        val reqId = reqSeq.incrementAndGet()
+        val startMs = SystemClock.elapsedRealtime()
+        Log.d(TRACE_TAG, "[#$reqId] ENTER AndroidLocationService.requestLocation | thread=${Thread.currentThread().name}")
+
         if (!hasPermissions(context)) {
+            Log.e(TRACE_TAG, "[#$reqId] FAIL: Location permissions missing")
             LogHelper.log(msg = "Location permissions missing")
             throw LocationException()
         }
@@ -66,40 +75,83 @@ class AndroidLocationService @Inject constructor() : LocationSource {
         }
 
         if (!LocationManagerCompat.isLocationEnabled(locationManager)) {
+            Log.e(TRACE_TAG, "[#$reqId] FAIL: Location service not enabled")
             LogHelper.log(msg = "Location service not enabled")
             throw LocationAccessOffException()
         }
 
+        val chosenProvider = bestProvider
+        val providerEnabled = runCatching { locationManager.isProviderEnabled(chosenProvider) }.getOrNull()
+        Log.d(
+            TRACE_TAG,
+            "[#$reqId] bestProvider=$chosenProvider enabled=$providerEnabled | allProviders=${locationManager.allProviders}"
+        )
+
         return rxObservable {
-            locationListener = LocationListenerCompat {
+            val myListener = LocationListenerCompat {
+                val cost = SystemClock.elapsedRealtime() - startMs
+                val ageSec = (SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos) / 1_000_000_000L
+                val activeHash = System.identityHashCode(locationListener)
+                Log.d(
+                    TRACE_TAG,
+                    "[#$reqId] ON_LOCATION cost=${cost}ms | origin=${it.provider} acc=${it.accuracy}m age=${ageSec}s | lat=${it.latitude}, lng=${it.longitude} | fieldHash=$activeHash"
+                )
                 clearLocationUpdates(locationListener)
                 val result = trySend(LocationPositionWrapper(longitude = it.longitude, latitude = it.latitude))
+                Log.d(
+                    TRACE_TAG,
+                    "[#$reqId] trySend isSuccess=${result.isSuccess} isClosed=${result.isClosed} err=${result.exceptionOrNull()}"
+                )
                 if (!result.isSuccess) {
                     close(LocationException())
                 }
             }
+            locationListener = myListener
+            val myHash = System.identityHashCode(myListener)
+            Log.d(TRACE_TAG, "[#$reqId] REGISTER requestLocationUpdates provider=$chosenProvider myHash=$myHash")
 
-            LocationManagerCompat.requestLocationUpdates(
-                locationManager,
-                bestProvider,
-                LocationRequestCompat.Builder(1000).apply {
-                    setQuality(LocationRequestCompat.QUALITY_BALANCED_POWER_ACCURACY)
-                }.build(),
-                locationListener,
-                Looper.getMainLooper()
-            )
+            try {
+                LocationManagerCompat.requestLocationUpdates(
+                    locationManager,
+                    chosenProvider,
+                    LocationRequestCompat.Builder(1000).apply {
+                        setQuality(LocationRequestCompat.QUALITY_BALANCED_POWER_ACCURACY)
+                    }.build(),
+                    locationListener,
+                    Looper.getMainLooper()
+                )
+            } catch (t: Throwable) {
+                Log.e(TRACE_TAG, "[#$reqId] requestLocationUpdates THREW ${t::class.java.name}: ${t.message}", t)
+                throw t
+            }
+
             delay(TIMEOUT_MILLIS)
 
             // Fall back to the last known location if it failed to find the location in the given time frame
+            val fieldHashAtTimeout = System.identityHashCode(locationListener)
+            Log.w(
+                TRACE_TAG,
+                "[#$reqId] TIMEOUT ${TIMEOUT_MILLIS}ms! myHash=$myHash fieldHash=$fieldHashAtTimeout mismatch=${myHash != fieldHashAtTimeout}"
+            )
             clearLocationUpdates(locationListener)
             getLastKnownLocation(locationManager)?.let {
+                val ageSec = (SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos) / 1_000_000_000L
+                Log.d(
+                    TRACE_TAG,
+                    "[#$reqId] FALLBACK_CACHE HIT origin=${it.provider} acc=${it.accuracy}m age=${ageSec}s lat=${it.latitude}, lng=${it.longitude}"
+                )
                 send(LocationPositionWrapper(it.latitude, it.longitude))
             } ?: run {
+                Log.e(TRACE_TAG, "[#$reqId] FALLBACK_CACHE NULL -> throw LocationException")
                 // Actually it’s a timeout, but it is more reasonable to say it failed to find location
                 throw LocationException()
             }
         }.doOnDispose {
             if (this::locationListener.isInitialized) {
+                Log.w(
+                    TRACE_TAG,
+                    "[#$reqId] DO_ON_DISPOSE clearing fieldHash=${System.identityHashCode(locationListener)}"
+                )
                 clearLocationUpdates(locationListener)
             }
         }
@@ -116,6 +168,7 @@ class AndroidLocationService @Inject constructor() : LocationSource {
         )
 
     companion object {
+        private const val TRACE_TAG = "BW_TRACE"
         private val TIMEOUT_MILLIS = 15.seconds.inWholeMilliseconds
 
         private fun getLastKnownLocation(
