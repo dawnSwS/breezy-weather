@@ -23,7 +23,7 @@ configure<ApplicationExtension> {
     namespace = "org.breezyweather"
 
     defaultConfig {
-        applicationId = "org.breezyweather"
+        applicationId = "com.dawnsws.cnweather"
         versionCode = 60203
         versionName = "6.2.3"
 
@@ -56,7 +56,6 @@ configure<ApplicationExtension> {
             versionNameSuffix = "-r${getCommitCount()}"
         }
         named("release") {
-            applicationIdSuffix = ".cn"
             isShrinkResources = true
             isMinifyEnabled = true
             isDebuggable = false
